@@ -1,0 +1,23 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.14.36623.8 d17.14
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{D2ABAB84-BF74-430A-B69E-9DC6D40DDA17}") = "Cubo_DataEstudiantes", "Cubo_DataEstudiantes\Cubo_DataEstudiantes.dwproj", "{7EB4F284-2E05-56AE-F903-A06B0CA326B8}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Development|Default = Development|Default
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7EB4F284-2E05-56AE-F903-A06B0CA326B8}.Development|Default.ActiveCfg = Development
+		{7EB4F284-2E05-56AE-F903-A06B0CA326B8}.Development|Default.Build.0 = Development
+		{7EB4F284-2E05-56AE-F903-A06B0CA326B8}.Development|Default.Deploy.0 = Development
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {08ED60BE-D746-4B8E-9837-0E7D7EF17871}
+	EndGlobalSection
+EndGlobal

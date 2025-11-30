@@ -1,0 +1,515 @@
+---
+title: "Análisis de Rendimiento Estudiantil con Clustering UMAP"
+author: "Tu Nombre - Grupo XX"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+    theme: cosmo
+    highlight: tango
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 10, fig.height = 6)
+```
+
+# 1. Introducción
+
+Este documento presenta el análisis del dataset de **Rendimiento Estudiantil** utilizando técnicas de clustering no supervisado (UMAP) y análisis de correlaciones. El objetivo es identificar patrones en los hábitos de estudio y características de los estudiantes que influyen en su rendimiento académico.
+
+## 1.1 Fuente de Datos
+
+- **Dataset:** Student Performance (Multiple Linear Regression)
+- **Fuente:** Kaggle - https://www.kaggle.com/datasets/nikhil7280/student-performance-multiple-linear-regression
+- **Registros:** 10,000 estudiantes
+- **Variables:** 6 (5 independientes + 1 dependiente)
+
+---
+
+# 2. Carga de Librerías y Datos
+
+```{r librerias}
+# Cargar librerías necesarias
+library(tidyverse)    # Manipulación de datos
+library(umap)         # Algoritmo UMAP
+library(ggplot2)      # Visualizaciones
+library(corrplot)     # Matriz de correlaciones
+library(knitr)        # Tablas bonitas
+library(scales)       # Escalas de colores
+library(gridExtra)    # Múltiples gráficos
+
+# Configurar tema de gráficos
+theme_set(theme_minimal(base_size = 12))
+```
+
+```{r cargar_datos}
+# Cargar el dataset
+# IMPORTANTE: Cambia el nombre del archivo si es necesario
+datos_originales <- read.csv("Student_Performance.csv")
+
+# Renombrar columnas a español
+datos <- datos_originales
+colnames(datos) <- c("Horas_Estudiadas", "Puntajes_Previos", 
+                     "Actividades_Extracurriculares", "Horas_Sueno",
+                     "Examenes_Practica", "Indice_Rendimiento")
+
+# Mostrar primeras filas
+kable(head(datos), caption = "Primeras 6 filas del dataset")
+
+# Dimensiones del dataset
+cat("\n📊 Dimensiones del dataset:\n")
+cat(paste("- Filas (estudiantes):", nrow(datos), "\n"))
+cat(paste("- Columnas (variables):", ncol(datos), "\n"))
+```
+
+---
+
+# 3. REQ03: Clasificación y Preparación de Variables
+
+## 3.1 Estructura de los Datos
+
+```{r estructura}
+# Ver estructura de los datos
+str(datos)
+
+# Resumen estadístico
+summary(datos)
+```
+
+## 3.2 Verificación de Valores Faltantes
+
+```{r valores_faltantes}
+# Contar valores faltantes por columna
+na_count <- colSums(is.na(datos))
+kable(data.frame(
+  Variable = names(na_count),
+  Valores_Faltantes = na_count,
+  Porcentaje = round(na_count / nrow(datos) * 100, 2)
+), caption = "Valores faltantes por variable")
+```
+
+## 3.3 Clasificación de Variables
+
+### Variables Cuantitativas Continuas (5):
+1. **Horas_Estudiadas** - Horas de estudio semanales
+2. **Puntajes_Previos** - Calificaciones previas
+3. **Horas_Sueno** - Horas de sueño diarias
+4. **Examenes_Practica** - Exámenes de práctica realizados
+5. **Indice_Rendimiento** - Índice de rendimiento (variable objetivo)
+
+### Variables Cualitativas Nominales (1):
+1. **Actividades_Extracurriculares** - Participación en actividades (Yes/No o Sí/No)
+
+## 3.4 Estadísticas Descriptivas por Tipo de Variable
+
+### Variables Cuantitativas
+
+```{r estadisticas_cuantitativas}
+# Seleccionar solo variables numéricas
+vars_numericas <- datos %>% 
+  select_if(is.numeric)
+
+# Estadísticas descriptivas
+estadisticas <- data.frame(
+  Variable = names(vars_numericas),
+  Media = round(colMeans(vars_numericas, na.rm = TRUE), 2),
+  Mediana = round(apply(vars_numericas, 2, median, na.rm = TRUE), 2),
+  Desv_Std = round(apply(vars_numericas, 2, sd, na.rm = TRUE), 2),
+  Minimo = round(apply(vars_numericas, 2, min, na.rm = TRUE), 2),
+  Maximo = round(apply(vars_numericas, 2, max, na.rm = TRUE), 2)
+)
+
+kable(estadisticas, caption = "Estadísticas descriptivas de variables cuantitativas")
+```
+
+### Variables Cualitativas
+
+```{r estadisticas_cualitativas}
+# Verificar variable Actividades_Extracurriculares
+if("Actividades_Extracurriculares" %in% names(datos)) {
+  tabla_freq <- table(datos$Actividades_Extracurriculares)
+  freq_df <- data.frame(
+    Categoria = names(tabla_freq),
+    Frecuencia = as.numeric(tabla_freq),
+    Porcentaje = round(as.numeric(tabla_freq) / sum(tabla_freq) * 100, 2)
+  )
+  kable(freq_df, caption = "Frecuencia de Actividades Extracurriculares")
+}
+```
+
+## 3.5 Distribuciones de Variables
+
+```{r distribucion_variables, fig.height=8}
+# Histogramas de todas las variables numéricas
+vars_numericas_long <- vars_numericas %>%
+  pivot_longer(cols = everything(), names_to = "Variable", values_to = "Valor")
+
+ggplot(vars_numericas_long, aes(x = Valor, fill = Variable)) +
+  geom_histogram(bins = 30, alpha = 0.7, color = "black") +
+  facet_wrap(~ Variable, scales = "free", ncol = 2) +
+  labs(title = "Distribución de Variables Cuantitativas",
+       x = "Valor", y = "Frecuencia") +
+  theme(legend.position = "none") +
+  scale_fill_brewer(palette = "Set2")
+```
+
+## 3.6 Preparación de Datos para Clustering
+
+```{r preparacion_datos}
+# Crear copia para procesamiento
+datos_procesados <- datos
+
+# Convertir variable cualitativa a numérica (Label Encoding)
+if("Actividades_Extracurriculares" %in% names(datos_procesados)) {
+  datos_procesados$Actividades_Extracurriculares <- 
+    ifelse(datos_procesados$Actividades_Extracurriculares == "Yes", 1, 
+           ifelse(datos_procesados$Actividades_Extracurriculares == "Sí", 1, 0))
+}
+
+# Seleccionar solo variables numéricas para clustering
+datos_numericos <- datos_procesados %>% 
+  select_if(is.numeric)
+
+# Normalizar los datos (escalado entre 0 y 1)
+datos_normalizados <- as.data.frame(scale(datos_numericos))
+
+cat("✅ Datos preparados y normalizados para clustering\n")
+cat(paste("Dimensiones finales:", nrow(datos_normalizados), "x", ncol(datos_normalizados), "\n"))
+```
+
+---
+
+# 4. REQ04: Clustering con UMAP
+
+## 4.1 ¿Qué es UMAP?
+
+**UMAP (Uniform Manifold Approximation and Projection)** es un algoritmo de reducción de dimensionalidad y clustering no supervisado que:
+
+- Preserva la estructura local y global de los datos
+- Es más rápido que t-SNE
+- Permite visualizar datos de alta dimensión en 2D o 3D
+
+## 4.2 Aplicación de UMAP
+
+```{r umap_clustering}
+# Configurar semilla para reproducibilidad
+set.seed(123)
+
+# Aplicar UMAP con 2 componentes
+umap_resultado <- umap(datos_normalizados, 
+                       n_components = 2,
+                       n_neighbors = 15,
+                       min_dist = 0.1,
+                       metric = "euclidean")
+
+# Extraer coordenadas
+umap_coords <- as.data.frame(umap_resultado$layout)
+colnames(umap_coords) <- c("UMAP1", "UMAP2")
+
+cat("✅ UMAP ejecutado exitosamente\n")
+```
+
+## 4.3 Generación de 3 Clusters con K-Means
+
+```{r kmeans_clustering}
+# Aplicar K-Means a las coordenadas UMAP para obtener 3 clusters
+set.seed(123)
+kmeans_resultado <- kmeans(umap_coords, centers = 3, nstart = 25)
+
+# Agregar cluster al dataframe
+datos_con_cluster <- datos
+datos_con_cluster$Cluster <- as.factor(kmeans_resultado$cluster)
+datos_con_cluster$UMAP1 <- umap_coords$UMAP1
+datos_con_cluster$UMAP2 <- umap_coords$UMAP2
+
+# Tabla de frecuencia de clusters
+tabla_clusters <- table(datos_con_cluster$Cluster)
+kable(data.frame(
+  Cluster = names(tabla_clusters),
+  N_Estudiantes = as.numeric(tabla_clusters),
+  Porcentaje = round(as.numeric(tabla_clusters) / sum(tabla_clusters) * 100, 2)
+), caption = "Distribución de estudiantes por cluster")
+```
+
+## 4.4 Visualización de Clusters UMAP
+
+```{r visualizacion_umap, fig.height=8}
+# Gráfico principal de clusters
+p1 <- ggplot(datos_con_cluster, aes(x = UMAP1, y = UMAP2, color = Cluster)) +
+  geom_point(alpha = 0.6, size = 2) +
+  labs(title = "Clustering UMAP - 3 Grupos de Estudiantes",
+       subtitle = "Proyección 2D de patrones de rendimiento estudiantil",
+       x = "UMAP Dimensión 1",
+       y = "UMAP Dimensión 2") +
+  scale_color_manual(values = c("1" = "#E41A1C", "2" = "#377EB8", "3" = "#4DAF4A")) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "right")
+
+print(p1)
+```
+
+## 4.5 Características Detalladas de Cada Cluster
+
+```{r caracteristicas_clusters}
+# Calcular estadísticas por cluster
+caracteristicas_clusters <- datos_con_cluster %>%
+  group_by(Cluster) %>%
+  summarise(
+    N = n(),
+    Media_Horas_Estudiadas = round(mean(Horas_Estudiadas, na.rm = TRUE), 2),
+    Media_Puntajes_Previos = round(mean(Puntajes_Previos, na.rm = TRUE), 2),
+    Media_Horas_Sueno = round(mean(Horas_Sueno, na.rm = TRUE), 2),
+    Media_Examenes_Practica = round(mean(Examenes_Practica, na.rm = TRUE), 2),
+    Media_Indice_Rendimiento = round(mean(Indice_Rendimiento, na.rm = TRUE), 2)
+  )
+
+kable(caracteristicas_clusters, 
+      caption = "Características promedio por cluster")
+```
+
+## 4.6 Interpretación y Perfiles de los Clusters
+
+```{r interpretacion_clusters}
+# Identificar el perfil de cada cluster basado en Indice_Rendimiento
+perfiles <- datos_con_cluster %>%
+  group_by(Cluster) %>%
+  summarise(
+    Rendimiento_Promedio = mean(Indice_Rendimiento, na.rm = TRUE)
+  ) %>%
+  arrange(desc(Rendimiento_Promedio)) %>%
+  mutate(
+    Perfil = case_when(
+      row_number() == 1 ~ "Alto Rendimiento",
+      row_number() == 2 ~ "Rendimiento Medio",
+      row_number() == 3 ~ "Bajo Rendimiento"
+    )
+  )
+
+kable(perfiles, caption = "Perfiles identificados por cluster")
+```
+
+### **📊 Descripción Detallada de los 3 Clusters:**
+
+```{r descripcion_detallada}
+# Cluster de Alto Rendimiento
+cluster_alto <- caracteristicas_clusters %>% 
+  filter(Media_Indice_Rendimiento == max(Media_Indice_Rendimiento))
+
+cat("\n🟢 CLUSTER", cluster_alto$Cluster, "- ALTO RENDIMIENTO\n")
+cat("════════════════════════════════════════\n")
+cat(paste("📈 Índice de Rendimiento promedio:", cluster_alto$Media_Indice_Rendimiento, "\n"))
+cat(paste("📚 Horas de estudio:", cluster_alto$Media_Horas_Estudiadas, "hrs/semana\n"))
+cat(paste("📝 Puntajes previos:", cluster_alto$Media_Puntajes_Previos, "puntos\n"))
+cat(paste("😴 Horas de sueño:", cluster_alto$Media_Horas_Sueno, "hrs/día\n"))
+cat(paste("📄 Exámenes practicados:", cluster_alto$Media_Examenes_Practica, "\n"))
+cat(paste("👥 Estudiantes:", cluster_alto$N, "\n\n"))
+
+# Cluster de Rendimiento Medio
+cluster_medio <- caracteristicas_clusters %>% 
+  filter(Media_Indice_Rendimiento != max(Media_Indice_Rendimiento) & 
+         Media_Indice_Rendimiento != min(Media_Indice_Rendimiento))
+
+cat("🟡 CLUSTER", cluster_medio$Cluster, "- RENDIMIENTO MEDIO\n")
+cat("════════════════════════════════════════\n")
+cat(paste("📈 Índice de Rendimiento promedio:", cluster_medio$Media_Indice_Rendimiento, "\n"))
+cat(paste("📚 Horas de estudio:", cluster_medio$Media_Horas_Estudiadas, "hrs/semana\n"))
+cat(paste("📝 Puntajes previos:", cluster_medio$Media_Puntajes_Previos, "puntos\n"))
+cat(paste("😴 Horas de sueño:", cluster_medio$Media_Horas_Sueno, "hrs/día\n"))
+cat(paste("📄 Exámenes practicados:", cluster_medio$Media_Examenes_Practica, "\n"))
+cat(paste("👥 Estudiantes:", cluster_medio$N, "\n\n"))
+
+# Cluster de Bajo Rendimiento
+cluster_bajo <- caracteristicas_clusters %>% 
+  filter(Media_Indice_Rendimiento == min(Media_Indice_Rendimiento))
+
+cat("🔴 CLUSTER", cluster_bajo$Cluster, "- BAJO RENDIMIENTO\n")
+cat("════════════════════════════════════════\n")
+cat(paste("📈 Índice de Rendimiento promedio:", cluster_bajo$Media_Indice_Rendimiento, "\n"))
+cat(paste("📚 Horas de estudio:", cluster_bajo$Media_Horas_Estudiadas, "hrs/semana\n"))
+cat(paste("📝 Puntajes previos:", cluster_bajo$Media_Puntajes_Previos, "puntos\n"))
+cat(paste("😴 Horas de sueño:", cluster_bajo$Media_Horas_Sueno, "hrs/día\n"))
+cat(paste("📄 Exámenes practicados:", cluster_bajo$Media_Examenes_Practica, "\n"))
+cat(paste("👥 Estudiantes:", cluster_bajo$N, "\n"))
+```
+
+## 4.7 Comparación Visual entre Clusters
+
+```{r comparacion_visual, fig.height=10}
+# Boxplots comparativos
+vars_comparar <- c("Horas_Estudiadas", "Puntajes_Previos", "Horas_Sueno", 
+                   "Examenes_Practica", "Indice_Rendimiento")
+
+datos_long <- datos_con_cluster %>%
+  select(Cluster, all_of(vars_comparar)) %>%
+  pivot_longer(cols = -Cluster, names_to = "Variable", values_to = "Valor")
+
+ggplot(datos_long, aes(x = Cluster, y = Valor, fill = Cluster)) +
+  geom_boxplot(alpha = 0.7) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  labs(title = "Comparación de Variables entre Clusters",
+       subtitle = "Distribución de características por grupo de estudiantes",
+       x = "Cluster", y = "Valor") +
+  scale_fill_manual(values = c("1" = "#E41A1C", "2" = "#377EB8", "3" = "#4DAF4A")) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+---
+
+# 5. REQ06: Análisis de Correlaciones
+
+## 5.1 Matriz de Correlación
+
+```{r matriz_correlacion}
+# Calcular correlaciones entre todas las variables numéricas
+correlaciones <- cor(datos_procesados %>% select_if(is.numeric), 
+                     use = "complete.obs")
+
+# Mostrar matriz
+kable(round(correlaciones, 3), 
+      caption = "Matriz de correlaciones de Pearson")
+```
+
+## 5.2 Visualización de Correlaciones
+
+```{r visualizacion_correlaciones, fig.height=8}
+# Gráfico de matriz de correlaciones
+corrplot(correlaciones, 
+         method = "color",
+         type = "upper",
+         order = "hclust",
+         addCoef.col = "black",
+         tl.col = "black",
+         tl.srt = 45,
+         number.cex = 0.7,
+         col = colorRampPalette(c("#E41A1C", "white", "#377EB8"))(200),
+         title = "Matriz de Correlaciones - Variables Cuantitativas",
+         mar = c(0,0,2,0))
+```
+
+## 5.3 Correlaciones más Fuertes con Índice de Rendimiento
+
+```{r correlaciones_rendimiento}
+# Extraer correlaciones con Indice_Rendimiento
+corr_con_rendimiento <- correlaciones[, "Indice_Rendimiento"]
+corr_con_rendimiento <- corr_con_rendimiento[names(corr_con_rendimiento) != "Indice_Rendimiento"]
+corr_df <- data.frame(
+  Variable = names(corr_con_rendimiento),
+  Correlacion = round(corr_con_rendimiento, 3)
+) %>%
+  arrange(desc(abs(Correlacion)))
+
+kable(corr_df, 
+      caption = "Correlaciones con Índice de Rendimiento (ordenadas por magnitud)")
+
+# Gráfico de barras
+ggplot(corr_df, aes(x = reorder(Variable, Correlacion), y = Correlacion, fill = Correlacion > 0)) +
+  geom_col(alpha = 0.8) +
+  coord_flip() +
+  labs(title = "Correlaciones con Índice de Rendimiento",
+       x = "Variable",
+       y = "Coeficiente de Correlación de Pearson") +
+  scale_fill_manual(values = c("TRUE" = "#4DAF4A", "FALSE" = "#E41A1C"),
+                    labels = c("Negativa", "Positiva")) +
+  theme_minimal(base_size = 12) +
+  theme(legend.title = element_blank())
+```
+
+## 5.4 Interpretación de Correlaciones
+
+```{r interpretacion_correlaciones}
+cat("\n📊 INTERPRETACIÓN DE CORRELACIONES\n")
+cat("═══════════════════════════════════════\n\n")
+
+for(i in 1:nrow(corr_df)) {
+  var <- corr_df$Variable[i]
+  corr <- corr_df$Correlacion[i]
+  
+  magnitud <- case_when(
+    abs(corr) >= 0.7 ~ "muy fuerte",
+    abs(corr) >= 0.5 ~ "fuerte",
+    abs(corr) >= 0.3 ~ "moderada",
+    TRUE ~ "débil"
+  )
+  
+  direccion <- ifelse(corr > 0, "positiva", "negativa")
+  
+  cat(paste0(i, ". ", var, "\n"))
+  cat(paste("   Correlación:", corr, "(", magnitud, direccion, ")\n"))
+  
+  if(corr > 0) {
+    cat("   💡 A mayor", var, ", mayor Índice de Rendimiento\n\n")
+  } else {
+    cat("   💡 A mayor", var, ", menor Índice de Rendimiento\n\n")
+  }
+}
+```
+
+## 5.5 Scatterplots de Correlaciones Clave
+
+```{r scatterplots, fig.height=8}
+# Seleccionar las 4 variables con mayor correlación
+top_vars <- head(corr_df$Variable, 4)
+
+plots_list <- list()
+for(var in top_vars) {
+  p <- ggplot(datos_con_cluster, aes_string(x = var, y = "Indice_Rendimiento", color = "Cluster")) +
+    geom_point(alpha = 0.5, size = 2) +
+    geom_smooth(method = "lm", se = TRUE, color = "black", linetype = "dashed") +
+    labs(title = paste(var, "vs Índice de Rendimiento"),
+         x = var, y = "Índice de Rendimiento") +
+    scale_color_manual(values = c("1" = "#E41A1C", "2" = "#377EB8", "3" = "#4DAF4A")) +
+    theme_minimal()
+  
+  plots_list[[var]] <- p
+}
+
+grid.arrange(grobs = plots_list, ncol = 2)
+```
+
+---
+
+# 6. Conclusiones
+
+## 6.1 Hallazgos Principales
+
+```{r conclusiones}
+cat("\n🎯 CONCLUSIONES DEL ANÁLISIS\n")
+cat("═══════════════════════════════════════\n\n")
+
+cat("1️⃣ CLUSTERING UMAP:\n")
+cat("   ✓ Se identificaron 3 grupos distintos de estudiantes\n")
+cat("   ✓ Los clusters se diferencian principalmente por Índice de Rendimiento\n")
+cat("   ✓ Existen patrones claros de alto, medio y bajo rendimiento\n\n")
+
+cat("2️⃣ VARIABLES MÁS IMPORTANTES:\n")
+top_3_vars <- head(corr_df, 3)
+for(i in 1:nrow(top_3_vars)) {
+  cat(paste("   ", i, ".", top_3_vars$Variable[i], 
+            "- Correlación:", top_3_vars$Correlacion[i], "\n"))
+}
+cat("\n")
+
+cat("3️⃣ RECOMENDACIONES:\n")
+cat("   → Estudiantes deben enfocarse en las variables con mayor correlación\n")
+cat("   → Los perfiles identificados permiten intervenciones personalizadas\n")
+cat("   → El clustering no supervisado revela patrones no obvios\n\n")
+```
+
+---
+
+# 7. Información de Sesión
+
+```{r session_info}
+sessionInfo()
+```
+
+---
+
+**Elaborado por:** Grupo 1  
+**Fecha:** `r Sys.Date()`  
+**Curso:** Base de Datos II  
+**Profesor:** Ing. Olman Núñez  
+**Universidad Internacional de las Américas**
